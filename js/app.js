@@ -195,6 +195,68 @@
     $("ov-img").src = src; $("overlay").hidden = false; document.body.classList.add("noscroll");
   }
 
+  /* ---------- 历史再分享 ---------- */
+  var LINKS_KEY = "rk.cloud.links.v1";
+  var shareCopyTimer = 0;
+  /* 历史记录的云端 key：与结果页 cloud-share.js 的 mount 完全同一套——
+     hollandNickname 归一化昵称，answersInBankOrder 按题库顺序重排答案，
+     再拼 hollandOrderKey。nick 或 answers 缺了/不完整就返回 null，不显示按钮。 */
+  function hollandShareKey(rec) {
+    if (!rec || !window.HollandCloudPayload || !window.HollandCloudClient) return null;
+    var nick = window.HollandCloudPayload.hollandNickname(rec.nick);
+    if (!nick) return null;
+    var packed = window.HollandCloudPayload.answersInBankOrder(rec.answers);
+    if (!packed) return null;
+    return window.HollandCloudClient.hollandOrderKey(nick, packed.list);
+  }
+  /* 记录对应的有效结果链接；没有或已失效返回 null。每次现查，不缓存。 */
+  function shareLinkFor(rec) {
+    var k = hollandShareKey(rec);
+    if (!k) return null;
+    try {
+      var raw = localStorage.getItem(LINKS_KEY);
+      if (!raw) return null;
+      var d = JSON.parse(raw);
+      var items = d && d.items && typeof d.items === "object" ? d.items : null;
+      if (!items) return null;
+      var saved = items[k];
+      if (!saved || saved.status !== "active" || typeof saved.reportUrl !== "string" || !saved.reportUrl) return null;
+      return saved.reportUrl;
+    } catch (e) { return null; }
+  }
+  function copyTextFallback(text) {
+    try {
+      var doc = globalThis.document;
+      var area = doc.createElement("textarea");
+      area.value = text; area.setAttribute("readonly", "");
+      area.style.position = "fixed"; area.style.left = "-9999px";
+      doc.body.appendChild(area); area.select();
+      var ok = doc.execCommand("copy");
+      area.remove();
+      return !!ok;
+    } catch (e) { return false; }
+  }
+  function copyText(text) {
+    var nav = globalThis.navigator;
+    if (nav && nav.clipboard && nav.clipboard.writeText) {
+      return nav.clipboard.writeText(text).then(function () { return true; }, function () { return copyTextFallback(text); });
+    }
+    return Promise.resolve(copyTextFallback(text));
+  }
+  function copyShareLink(btn) {
+    var id = btn.getAttribute("data-share");
+    var hist = get(K_HIST) || [];
+    var rec = null;
+    hist.forEach(function (r) { if (r.id === id) rec = r; });
+    var url = rec ? shareLinkFor(rec) : null;
+    if (!url) { openHistory(); return; }
+    copyText(url).then(function (ok) {
+      btn.textContent = ok ? "链接已复制" : "没复制上，再点一次";
+      clearTimeout(shareCopyTimer);
+      shareCopyTimer = setTimeout(function () { if (btn.isConnected !== false) btn.textContent = "分享结果"; }, 2500);
+    });
+  }
+
   /* ---------- 历史 ---------- */
   function openHistory() {
     var hist = get(K_HIST) || [];
@@ -202,7 +264,7 @@
       var top = r.result.top_dimensions;
       return '<div class="hist-item"><div class="hi-main"><div class="hi-code">' + top.map(function (d) { return '<b style="color:' + RD.COLORS[d].ink + '">' + d + "</b>"; }).join("·") +
         '</div><div class="hi-info"><p class="hi-nick">' + esc(r.nick) + '</p><p class="hi-date">' + RD.fmtDate(r.t) + '</p><p class="hi-ph">' + top.map(function (d) { return esc(C.dims[d].phrase); }).join(" × ") +
-        '</p></div></div><div class="hi-act"><button type="button" class="btn-mini" data-view="' + r.id + '">查看</button><button type="button" class="btn-mini ghost" data-del="' + r.id + '">删除</button></div></div>';
+        '</p></div></div><div class="hi-act"><button type="button" class="btn-mini" data-view="' + r.id + '">查看</button>' + (shareLinkFor(r) ? '<button type="button" class="btn-mini" data-share="' + r.id + '">分享结果</button>' : "") + '<button type="button" class="btn-mini ghost" data-del="' + r.id + '">删除</button></div></div>';
     }).join("") : '<p class="empty">还没有记录。完成一次探索后，结果会保存在这里。</p>';
     $("btn-hist-clear").hidden = !hist.length;
     show("v-history");
@@ -248,6 +310,8 @@
     $("btn-hist-home").addEventListener("click", refreshHome);
     $("btn-hist-clear").addEventListener("click", function () { if (window.confirm("确定清空全部历史记录吗？")) { del(K_HIST); openHistory(); } });
     $("hist-list").addEventListener("click", function (e) {
+      var s = e.target.getAttribute("data-share");
+      if (s) { copyShareLink(e.target); return; }
       var v = e.target.getAttribute("data-view"), d = e.target.getAttribute("data-del"), hist = get(K_HIST) || [];
       if (v) hist.forEach(function (r) { if (r.id === v) openResult(r); });
       if (d && window.confirm("删除这条记录？")) { set(K_HIST, hist.filter(function (r) { return r.id !== d; })); openHistory(); }
